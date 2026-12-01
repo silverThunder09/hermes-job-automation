@@ -72,6 +72,7 @@ def main(argv=None) -> int:
     smoke.add_argument("--explicit-write", action="store_true", help="Explicitly authorize retaining a new storage sample.")
     smoke.add_argument("--file", help="Optional public-only JSON posting (company/title/url, optional platform/platform_id).")
     commands.add_parser("sources")
+    commands.add_parser("cloud-inspect", help="Inspect one posting capture from UTF-8 stdin; never collect or save.")
     cloud_validate = commands.add_parser("cloud-validate", help="Validate bounded cloud collection JSON without credentials or writes.")
     cloud_validate.add_argument("--file", required=True)
     cloud_save = commands.add_parser("cloud-save", help="Save an approved cloud batch and retain a new verification receipt.")
@@ -106,6 +107,17 @@ def main(argv=None) -> int:
         parser.error("state-smoke requires --explicit-write; the public sample will be retained, not deleted.")
     if args.command == "cloud-save" and not args.explicit_write:
         parser.error("cloud-save requires --explicit-write; existing state must be preserved.")
+
+    if args.command == "cloud-inspect":
+        from .posting_inspection import MAX_CAPTURE_BYTES, inspect_posting_capture
+
+        try:
+            result = inspect_posting_capture(sys.stdin.buffer.read(MAX_CAPTURE_BYTES + 1))
+        except (OSError, ValueError):
+            _print({"status": "error", "message": "Invalid posting inspection input."})
+            return 1
+        _print(result)
+        return 0
 
     if args.command in ("cloud-validate", "cloud-save"):
         try:
