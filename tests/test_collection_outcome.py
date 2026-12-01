@@ -11,7 +11,7 @@ from hermes_job_automation.runner import run_pipeline
 
 
 @pytest.fixture
-def pipeline_settings(tmp_path, state_settings, monkeypatch):
+def pipeline_settings(tmp_path, state_settings, monkeypatch, now):
     settings = replace(
         Settings.load(), project_root=tmp_path, data_dir=tmp_path / "data",
         log_dir=tmp_path / "logs", timezone="Asia/Seoul",
@@ -28,6 +28,8 @@ def pipeline_settings(tmp_path, state_settings, monkeypatch):
     # Isolate the runner's process-global logging setup, not its real state adapter.
     monkeypatch.setattr("hermes_job_automation.runner._setup_logging",
                         lambda settings: settings.ensure_directories())
+    # Synthetic postings have fixed deadlines; exercise the same scenarios on any run date.
+    monkeypatch.setattr("hermes_job_automation.runner._now", lambda settings: now)
     return settings
 
 
