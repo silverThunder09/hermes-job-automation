@@ -112,11 +112,13 @@ class Node:
                 and 'pointer-events-none' not in _utility_classes(self.attrs.get('class', ''))
                 and (self.parent is None or self.parent.enabled()))
 
-    def text(self, *, blocks=False) -> str:
+    def text(self, *, blocks=False, omitted: frozenset['Node'] = frozenset()) -> str:
+        if self in omitted:
+            return ''
         if self.tag in SVG or self.hidden():
             return '\n' if blocks and self.tag == 'svg' and not self.hidden() else ''
         flow = self.text_flow() if blocks else self.content
-        text = ''.join('\n' if item is None else item if isinstance(item, str) else item.text(blocks=blocks)
+        text = ''.join('\n' if item is None else item if isinstance(item, str) else item.text(blocks=blocks, omitted=omitted)
                        for item in flow)
         return f'\n{text}\n' if blocks and self.text_boundary() else text
 

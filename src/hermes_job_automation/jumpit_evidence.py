@@ -1,5 +1,6 @@
 """Extract evidence from the bounded public Jumpit main DOM."""
 import re
+from typing import Optional
 
 from .posting_dom import (
     Node, deadline_time, one, owned_blocks, owned_text, parse, require, structural, validate_scope,
@@ -65,9 +66,12 @@ def _supplemental(main: Node, header: Node, detail: Node, summary: Node,
     for root in roots:
         node = root.parent
         while node is not None and node.tag:
-            require(node.tag in {'main', 'div', 'article'})
-            if node.tag == 'div':
+            require(node.tag in {'main', 'div', 'article', 'section'})
+            if node.tag in {'div', 'section'}:
                 require(node.attrs.keys() <= {'class', 'style'})
+            if node.tag == 'section' and node not in wrappers:
+                # Only a common layout owner, never a separate vacancy section.
+                require(roots.issubset(node.walk()))
             wrappers.add(node)
             node = node.parent
     require(not roots.intersection(wrappers))
@@ -117,7 +121,40 @@ def _application_action(aside: Node) -> list[Node]:
     return []
 
 
-def extract(url: str, collected_at: str, parts: list[dict[str, str]]) -> Evidence:
+def _rendered_omissions(nodes, header, actions, proof) -> frozenset[Node]:
+    # Indices identify nodes, not strings: a duplicate label cannot prove which control was visible.
+    button = one(actions)
+    index = proof['visible_action']
+    require(index is not None and index < len(nodes) and nodes[index] is button and button.visible())
+    allowed = {}
+    if len(header) == 4:
+        # The entire extras region still contributes unsupported coverage, never source facts.
+        badge = header[2].children
+        if len(badge) == 1 and badge[0].tag == 'span' and not badge[0].children:
+            allowed[badge[0]] = badge[0]
+    group = button.parent.children
+    if group[0] is button and group[-1].tag == 'ul':
+        for item in group[-1].children:
+            if item.tag != 'li' or [child.tag for child in item.children] != ['div', 'svg', 'span']:
+                continue
+            tip, _, caption = item.children
+            if (tip.attrs.get('class') == 'ai_tooltip' and caption.text() == 'AI 면접 코치'
+                    and len(tip.children) == 1 and tip.children[0].tag == 'div'):
+                leaves = tip.children[0].children
+                if (len(leaves) == 1 and leaves[0].tag == 'em' and not leaves[0].children
+                        and leaves[0].text() == '면접 예상 질문' and tip.text() == '면접 예상 질문을 받아보세요!'):
+                    # The observer tests display on this tooltip, which also owns the text after em.
+                    allowed[leaves[0]] = tip
+    if (len(group) == 3 and group[0] is button and group[1].tag == 'div' and group[2].tag == 'ul'
+            and not group[1].children and group[1].attrs.keys() <= {'class'}
+            and group[1].text() == button.text()):
+        allowed[group[1]] = group[1]
+    indices = proof['hidden_leaves']
+    require(all(i < len(nodes) and nodes[i] in allowed for i in indices))
+    return frozenset(allowed[nodes[i]] for i in indices)
+
+
+def extract(url: str, collected_at: str, parts: list[dict[str, str]], *, rendering: Optional[dict] = None) -> Evidence:
     identity = URL.fullmatch(url)
     require(identity is not None and len(parts) == 1)
     main = parse(parts[0]['html'])
@@ -175,11 +212,13 @@ def extract(url: str, collected_at: str, parts: list[dict[str, str]]) -> Evidenc
 
     supplements, unclassified, owners = _supplemental(main, title.parent, detail, summary, identity[1])
     scope_labels = {detail: _DETAIL, summary: _SUMMARY}
+    observed_actions = []
     for node in unclassified:
         fields.append(('unsupported_scope', node.text(blocks=True), 'supplemental DOM'))
     for aside in supplements:
         scope_labels[aside] = '포지션정보 우측 메뉴'
         actions = _application_action(aside)
+        observed_actions.extend(actions)
         if {node for node in aside.walk() if node.tag == 'button'} != set(actions):
             fields.append(('unsupported_scope', 'unaccounted buttons', 'application area'))
         for button in (item for item in actions if item.visible()):
@@ -193,6 +232,7 @@ def extract(url: str, collected_at: str, parts: list[dict[str, str]]) -> Evidenc
     if not validate_scope(main, labels=scope_labels, owners=owners, auxiliary=frozenset(unclassified),
                           images=frozenset(verified_icons), times=frozenset(deadline_nodes)):
         fields.append(('unsupported_scope', 'unaccounted metadata or presentation', 'capture'))
+    omitted = _rendered_omissions(nodes, header, observed_actions, rendering) if rendering is not None else frozenset()
     return compile_evidence(identity[1], url, collected_at, fields, sections,
-                            matched=comparison(main.text(blocks=True)) == comparison(parts[0]['text']),
+                            matched=comparison(main.text(blocks=True, omitted=omitted)) == comparison(parts[0]['text']),
                             required_sections=_REQUIRED_SECTIONS, stack=tuple(stack))
