@@ -7,6 +7,7 @@
 | 작업 | 먼저 읽을 곳 | 필요한 경우에만 추가 |
 |---|---|---|
 | 공고 내용·접수 상태·URL 실패 복구 | [공고 분석](../../skills/job-tailoring/SKILL.md#posting-analysis) | 실제 사이트 접근 전 Access 섹션 |
+| 보관된 공개 상세 공고 근거의 오프라인 검사 | [읽기 전용 공고 검사](../CLOUD_POSTING_INSPECTION.md) | 저장용 JSON과 별개. 사이트 조회·DB 저장·현재 모집 확인 없음 |
 | 회사 공식 홈페이지 분석만 | [회사 분석](../../skills/job-tailoring/SKILL.md#company-analysis) | 채용 플랫폼 페이지를 경유하면 [Access](#access)를 먼저 확인. 회사 정보와 지원자 경험을 구분. 이력서 수정까지 요청한 경우에만 Documents 섹션 |
 
 ## Documents
