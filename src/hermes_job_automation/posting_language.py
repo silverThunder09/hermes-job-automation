@@ -61,6 +61,10 @@ _DEADLINE_PARTS = (
 _DEADLINES = tuple(re.compile(pattern + r'(?:\s+(?P<hour>[01]?[0-9]|2[0-3]):(?P<minute>[0-5][0-9]))?'
                               r'\s*(?:까지)?\s*(?:입니다\.?)?') for pattern in _DEADLINE_PARTS)
 _MACHINE_DEADLINE = re.compile(r'20[0-9]{2}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2})?')
+_JUMPIT_PERIOD_NOTICE = re.compile(
+    re.escape(normalize('NFKC', 'ㆍ')) + r'\s*접수\s*기간\s*:\s*상시지원\s*'
+    r'\(본 공고는 모집 완료 시 조기 마감될 수 있습니다\.\)'
+)
 _EXPERIENCE_VALUE = re.compile(r'(?:경력\s*)?[1-9][0-9]{0,2}\s*년\s*(?:이상(?:\s*필수)?|~\s*[1-9][0-9]{0,2}\s*년)')
 
 
@@ -164,7 +168,12 @@ def _source_clauses(section: Section) -> Iterator[tuple[int, str]]:
                          or _CONTINUATION.fullmatch(next_text))):
                 text += '\n' + following.text
                 index += 1
-        yield from ((start, clause) for clause in _clauses(text))
+        if section.kind in {'title', 'duties', 'required', 'preferred'}:
+            # A comma can introduce an example or a list of objects. Never
+            # promote a fragment of the owned statement to affirmative evidence.
+            yield start, text
+        else:
+            yield from ((start, clause) for clause in _clauses(text))
 
 
 def _clauses(text: str) -> Iterator[str]:
@@ -233,7 +242,12 @@ def _body_facts(text: str, kind: str, summary_location: Optional[str]) -> Iterat
         if (preferred and name in {'education', 'experience'} and not key.startswith(('최소', '요구'))
                 and re.search(r'필수|전용|한정|에\s*한해|불가|만\s*지원', raw) is None):
             continue
-        yield name, value_for(name, raw, summary_location)
+        value = value_for(name, raw, summary_location)
+        yield name, value
+        if key == '접수기간':
+            # Keep the usual deadline veto and also cross-check a separate
+            # period notice. A body hint alone cannot verify either field.
+            yield 'application_period', value
 
     if 'location' not in names:
         workplace = _JOB_LOCATION.search(text)
@@ -257,7 +271,7 @@ def _covered(kind: str, text: str, summary_location: Optional[str]) -> bool:
     if kind == 'title':
         return syntax.title_technologies(text) is not None
     if kind == 'duties':
-        return syntax.backend_duty(text) or syntax.duty(text) is not None
+        return syntax.backend_duty(text) or syntax.system_duty(text) or syntax.duty(text) is not None
     if kind == 'supplemental':
         return text in {'지원하기', '지원 마감'}
 
@@ -268,7 +282,7 @@ def _covered(kind: str, text: str, summary_location: Optional[str]) -> bool:
     if kind == 'required':
         return bool(syntax.supporting_qualification(text) or syntax.preference(text) or syntax.duty(text))
     if kind == 'preferred':
-        return syntax.preference(text)
+        return syntax.preference(text) or syntax.preferred_technology(text) is not None
     if kind == 'other' and (syntax.preference(text) or syntax.certificate(text)):
         return True
     tech = syntax.duty(text)
@@ -312,6 +326,7 @@ def compile_evidence(posting_id: str, url: str, stamp: str, fields: list[tuple[s
     covered_sections = set()
     qualifications_recognized = False
     title = next((raw for name, raw, _ in fields if name == 'title'), '')
+    titled_backend = syntax.backend_title(comparison(title))
     if _NON_BACKEND.search(title):
         emit('role', title, 'title', 'other', verified=False)
     for section in [Section('title', 'title', title, (TextBlock(title, 0),)), *sections]:
@@ -337,7 +352,17 @@ def compile_evidence(posting_id: str, url: str, stamp: str, fields: list[tuple[s
             emit('coverage', section.text, section.label, None)
         for index, raw in _source_clauses(section):
             text = comparison(raw)
+            if section.kind in {'duties', 'required', 'preferred'}:
+                text = re.sub(r'^[•ㆍ·∙-]\s*', '', text).removesuffix('.')
             if not text:
+                continue
+            # A whole Jumpit procedure bullet describes the application policy,
+            # not a competing end date or an announcement of current status.
+            if (section.label == '채용절차 및 기타 지원 유의사항'
+                    and raw == section.blocks[index].text.strip() and _JUMPIT_PERIOD_NOTICE.fullmatch(text)):
+                emit('application_period', raw, section.label, 'rolling', index)
+                emit('early_closure', raw, section.label, 'possible', index)
+                covered_sections.add(section.label)
                 continue
             covered = _covered(section.kind, text, summary)
             if covered:
@@ -349,9 +374,12 @@ def compile_evidence(posting_id: str, url: str, stamp: str, fields: list[tuple[s
             for name, value in _body_facts(text, section.kind, summary):
                 # Never promote a partial text match to an affirmative fact.
                 emit(name, raw, section.label, value, index, verified=False)
+            if section.kind == 'preferred' and (preferred := syntax.preferred_technology(text)):
+                emit(preferred + '_preferred', raw, section.label, 'preferred', index)
             if covered and section.kind == 'duties':
                 duties = syntax.duty(text) or ()
-                if syntax.backend_duty(text) or any(value == 'used' for _, value in duties):
+                if (syntax.backend_duty(text) or (titled_backend and syntax.system_duty(text))
+                        or any(value == 'used' for _, value in duties)):
                     emit('role', raw, section.label, 'backend', index)
                 for name, value in duties:
                     emit(name, raw, section.label, value, index)
@@ -359,18 +387,19 @@ def compile_evidence(posting_id: str, url: str, stamp: str, fields: list[tuple[s
         emit('coverage', label, 'required section without interpreted content', None)
     if qualifications_recognized:
         emit('qualifications', 'required statement interpreted', 'capture', 'present')
-    if any(item.field == 'role' and item.value == 'backend' and item.verified for item in observations):
-        for raw in stack:
-            technology = re.fullmatch(r'Java|Spring(?: Framework| Boot)?', comparison(raw), re.I)
-            if technology:
-                emit('Java' if technology[0].lower() == 'java' else 'Spring', raw, 'technology stack', 'used')
+    for raw in stack:
+        if technology := syntax.listed_technology(comparison(raw)):
+            emit(technology + '_listed', raw, 'technology stack', 'listed')
     checked = Evidence(posting_id, url, stamp, tuple(observations), tuple(sections))
+    if (any(item.field == 'application_period' and item.verified for item in observations)
+            and checked.field('application_period')[0] != 'confirmed'):
+        emit('coverage', 'inconsistent application period', 'capture', None)
     for raw in stack:
         if not syntax.stack_chip(comparison(raw)):
             emit('coverage', raw, 'technology stack', None)
     for technology in syntax.title_technologies(comparison(title)) or ():
         if checked.field(technology)[1] != 'used':
-            # A title is not itself evidence of use; compare it against the owned duties/stack.
+            # A title or a stack chip is not itself evidence of use in a duty.
             emit(technology, title, 'title', 'used', verified=False)
             emit('coverage', title, 'title', None)
     if not any(item.field == 'coverage' for item in observations):

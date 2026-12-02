@@ -9,7 +9,18 @@ _BACKEND = r'(?:백엔드|백앤드|back[ -]?end)'
 _TARGET = rf'{_BACKEND}(?: (?:API|서비스|서버|시스템|플랫폼|애플리케이션))?(?:를|을)?'
 _ACTION = r'(?:개발|설계|구축|운영|유지보수)'
 _BACKEND_DUTY = re.compile(rf'{_TARGET} {_ACTION}(?:합니다)?', re.I)
-_TITLE = re.compile(rf'(?:(?:(?P<tech>{_TECH_LIST}) )?{_BACKEND}(?: (?:신입|개발자|개발 엔지니어|엔지니어)){{0,2}}|신입 개발자)', re.I)
+_TITLE = re.compile(rf'(?:(?:(?P<tech>{_TECH_LIST}) )?(?:(?:콘텐츠|데이터|서비스) 플랫폼 )?'
+                    rf'(?P<backend>{_BACKEND})(?: (?:신입|개발자|개발 엔지니어|엔지니어|개발)){{0,2}}'
+                    r'(?: ?\(신입\))?|신입 개발자)', re.I)
+# These objects occur in multiple occupations. They corroborate a backend
+# title, unlike a duty that explicitly says the work itself is backend work.
+_INGEST = r'(?:대용량 )?(?:자동 )?(?:입수|수집(?:\(입수\))?) 파이프라인(?: 시스템)?'
+_INGEST_DUTY = re.compile(rf'(?:(?:미디어 |데이터 )?{_INGEST} 구축: )?'
+                          rf'(?:(?:미디어 )?데이터가 유입되는 첫 단계인 )?{_INGEST}을 '
+                          r'(?:설계하고 )?(?:구축|개발)합니다')
+_OFFICE_SYSTEM = r'(?:음원/음반 유통망|콘텐츠 관리|(?:대규모 작업을 위한 )?운영 포털) 시스템'
+_OFFICE_DUTY = re.compile(rf'(?:백오피스 개발 및 운영: )?{_OFFICE_SYSTEM}(?:, {_OFFICE_SYSTEM}){{0,3}}을 '
+                          r'개발(?:하고 운영)?합니다')
 _DUTY = re.compile(rf'(?P<tech>{_TECH_LIST})(?: (?:기반|기반의))? {_TARGET} (?P<action>{_ACTION})(?:합니다|하며|하고)?', re.I)
 _INSTRUMENTAL = re.compile(rf'(?P<tech>{_TECH_LIST})(?:으로|로) '
                            rf'(?:(?:고객 선호|사용자|서비스) 데이터를 (?:처리|분석)하는 )?'
@@ -19,6 +30,8 @@ _COORDINATION = re.compile(r'(?<=하며) |(?<=하고) |(?<=않고) ')
 _SUBJECT = rf'(?:{_TECH}|HTTP|REST|SQL|Git|Docker|AWS|Linux|RDBMS)'
 _STACK_CHIP = re.compile(rf'(?:{_SUBJECT}|Elasticsearch|Kafka|Kotlin|MongoDB|MySQL|PostgreSQL|RabbitMQ|Go|Golang|FFmpeg|Python)', re.I)
 _SKILL = re.compile(rf'{_SUBJECT} (?:(?:기초|기본) )?(?:지식|이해|경험|활용 능력)')
+_FOUNDATION = re.compile(r'(?:관계형 데이터베이스\(RDBMS\)와 SQL|HTTP와 REST)에 대한 기본 이해')
+_TECH_EXPERIENCE = re.compile(rf'(?P<tech>{_TECH})(?:[을를] 활용한)? 프로젝트 경험(?: 우대)?', re.I)
 _CERTIFICATE = re.compile(r'(?:Docker|AWS|Linux) 자격증 필수')
 _PREFERENCE = re.compile(rf'(?:{_SUBJECT}(?: 경험)?|경력자|경력 [1-9][0-9]{{0,2}}년 이상) 우대(?:합니다)?', re.I)
 _ADMIN = r'[가-힣]{1,20}(?:특별시|광역시|특별자치시|시|군|구|읍|면|동|리|가)'
@@ -56,6 +69,15 @@ def stack_chip(text: str) -> bool:
     return _STACK_CHIP.fullmatch(text) is not None
 
 
+def listed_technology(text: str) -> Optional[str]:
+    return _technologies(text)[0] if re.fullmatch(_TECH, text, re.I) else None
+
+
+def preferred_technology(text: str) -> Optional[str]:
+    match = _TECH_EXPERIENCE.fullmatch(text)
+    return listed_technology(match['tech']) if match else None
+
+
 def address_suffix(province: str, text: str) -> bool:
     """Verify the municipality's parent; hold unrecognized sub-address shapes."""
     if not text:
@@ -76,7 +98,16 @@ def certificate(text: str) -> bool:
 
 def supporting_qualification(text: str) -> bool:
     """Recognized statements that actually describe a candidate criterion."""
-    return bool(_SKILL.fullmatch(text) or certificate(text) or text == '신입 지원 가능')
+    return bool(_SKILL.fullmatch(text) or _FOUNDATION.fullmatch(text) or certificate(text) or text == '신입 지원 가능')
+
+
+def backend_title(text: str) -> bool:
+    match = _TITLE.fullmatch(text)
+    return bool(match and match['backend'])
+
+
+def system_duty(text: str) -> bool:
+    return bool(_INGEST_DUTY.fullmatch(text) or _OFFICE_DUTY.fullmatch(text))
 
 
 def backend_duty(text: str) -> bool:

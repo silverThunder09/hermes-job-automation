@@ -142,6 +142,29 @@ def test_single_matching_jumpit_article(tmp_path, monkeypatch, capsys):
     assert code == 0 and report['assessment'] == 'match'
 
 
+def section_wrapped_jumpit(item, *, recommendation=''):
+    html = item['parts'][0]['html']
+    assert html.startswith('<main>') and html.endswith('</main>')
+    content = html[len('<main>'):-len('</main>')]
+    content += recommendation
+    item['parts'][0]['html'] = f'<main><div><section><div><div>{content}</div></div></section></div></main>'
+    return item
+
+
+def test_jumpit_section_ancestors_preserve_posting_match(tmp_path, monkeypatch, capsys):
+    item = section_wrapped_jumpit(capture(SITES[0]))
+    code, report = inspect(tmp_path, monkeypatch, capsys, json.dumps(item))
+    assert code == 0 and report['assessment'] == 'match'
+
+
+def test_jumpit_recommendation_outside_posting_requires_review(tmp_path, monkeypatch, capsys):
+    recommendation = '<div><h2>추천 포지션</h2><article id="position-999"><p>Java 백엔드</p></article></div>'
+    item = section_wrapped_jumpit(capture(SITES[0]), recommendation=recommendation)
+    code, report = inspect(tmp_path, monkeypatch, capsys, json.dumps(item))
+    assert code == 0 and report['assessment'] == 'review'
+    assert 'coverage:unknown' in report['reasons']
+
+
 def test_unsupported_html_is_review_not_parser_error(tmp_path, monkeypatch, capsys):
     item = capture(SITES[0], date_markup='<![unrecognized]>2026-12-30')
     code, report = inspect(tmp_path, monkeypatch, capsys, json.dumps(item))

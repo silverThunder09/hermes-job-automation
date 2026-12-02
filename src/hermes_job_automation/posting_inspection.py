@@ -49,11 +49,23 @@ def inspect_posting_capture(payload: bytes) -> dict[str, object]:
     try:
         _require(isinstance(payload, bytes) and len(payload) <= MAX_CAPTURE_BYTES)
         capture = json.loads(payload.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_no_constant)
-        _require(isinstance(capture, dict) and capture.keys() == {'format', 'source', 'url', 'observed_at', 'parts'})
-        _require(capture['format'] == _CAPTURE_FORMAT)
+        _require(isinstance(capture, dict))
+        rendered = capture.get('format') == 'public-posting-capture-v2'
+        keys = {'format', 'source', 'url', 'observed_at', 'parts'}
+        _require(capture.keys() == (keys | {'rendering'} if rendered else keys))
+        _require(rendered or capture['format'] == _CAPTURE_FORMAT)
         source = capture['source']
         _require(isinstance(source, str) and source in _ADAPTERS)
         adapter = _ADAPTERS[source]
+        if rendered:
+            proof = capture['rendering']
+            _require(adapter is jumpit_evidence and isinstance(proof, dict)
+                     and proof.keys() == {'hidden_leaves', 'visible_action'})
+            hidden = proof['hidden_leaves']
+            _require(isinstance(hidden, list) and len(hidden) <= 4096
+                     and all(type(i) is int and 0 <= i < 4096 for i in hidden) and len(set(hidden)) == len(hidden))
+            action = proof['visible_action']
+            _require(action is None or (type(action) is int and 0 <= action < 4096))
         url, stamp, parts = capture['url'], capture['observed_at'], capture['parts']
         _bounded_text(url, 200)
         identity = adapter.URL.fullmatch(url)
@@ -67,14 +79,16 @@ def inspect_posting_capture(payload: bytes) -> dict[str, object]:
     except (ValueError, OverflowError, RecursionError):
         raise ValueError(_ERROR) from None
     try:
-        evidence = adapter.extract(url, stamp, parts)
+        evidence = (jumpit_evidence.extract(url, stamp, parts, rendering=proof) if rendered
+                    else adapter.extract(url, stamp, parts))
     except ValueError:
         # A valid envelope with unsupported markup is a review, not a match.
         evidence = Evidence(identity[1], url, stamp)
     result = assess(evidence, observed)
     fields = {}
     for field in ('capture', 'coverage', 'status', 'application_action', 'deadline', 'location',
-                  'employment', 'education', 'experience', 'role', 'qualifications', 'Java', 'Spring'):
+                  'application_period', 'early_closure', 'employment', 'education', 'experience', 'role',
+                  'qualifications', 'Java', 'Spring', 'Java_listed', 'Spring_listed', 'Java_preferred', 'Spring_preferred'):
         state, value = evidence.field(field)
         fields[field] = {'state': state, 'value': value}
     return {'status': 'inspected', 'assessment': result.status, 'url': url, 'observed_at': stamp,
